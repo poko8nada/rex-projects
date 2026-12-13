@@ -151,6 +151,44 @@ local function assess(project, path)
   return nil, reason
 end
 
+local function confirm(tree, proof)
+  local choice = pick{
+    title = "Remove " .. tree.branch .. "?",
+    placeholder = tree.path,
+    items = {
+      {
+        id = "keep", title = "Keep worktree", detail = proof,
+        subtitle = "Usage isn't checked. Save work and stop sessions and processes first.",
+      },
+      {
+        id = "remove", title = "Remove worktree and keep branch",
+        subtitle = "Back up ignored files such as .env first. They may be deleted.",
+      },
+    },
+  }
+  return choice == "remove"
+end
+
+local function remove_worktree(project, tree)
+  local current, reason = assess(project, tree.path)
+  if not current then return message("Cannot remove worktree", reason) end
+  if current.branch ~= tree.branch or current.head ~= tree.head then
+    return message("Cannot remove worktree", "The checkout changed. Choose the worktree again.")
+  end
+
+  local r, err = exec({ "git", "-C", project, "worktree", "remove", tree.path })
+  if not r or not r.ok then
+    local detail = r and r.stderr:match("[^\r\n]+") or err
+    return message("Cannot remove worktree", detail or "Git could not remove the worktree")
+  end
+
+  local state = load_state()
+  if state.last[project] == tree.path then
+    state.last[project] = nil
+    save_state()
+  end
+end
+
 local function run(ctx)
   if ctx ~= nil and ctx.server ~= nil then
     error("remove_worktree: the session is on " .. ctx.server .. ", and the projects are here", 0)
@@ -159,7 +197,7 @@ local function run(ctx)
   if not project then return end
   local tree, reason = assess(project, path)
   if not tree then return message("Cannot remove worktree", reason) end
-  message(tree.branch, reason)
+  if confirm(tree, reason) then remove_worktree(project, tree) end
 end
 
 rex.action{
