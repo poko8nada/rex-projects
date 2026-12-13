@@ -16,8 +16,14 @@ if not has_picker or type(pick) ~= "function"
   return M
 end
 
-local function message(title, reason)
-  pick{ title = title, items = { { id = "ok", title = reason } } }
+local function message(title, reason, hint)
+  pick{ title = title, items = { { id = "ok", title = reason, subtitle = hint } } }
+end
+
+local function display_path(project, path)
+  local prefix = project .. "/"
+  if path:sub(1, #prefix) == prefix then return "./" .. path:sub(#prefix + 1) end
+  return internal.short and internal.short(path) or path
 end
 
 local function choose_worktree()
@@ -39,7 +45,7 @@ local function choose_worktree()
   local rows = {}
   for i = 2, #trees do
     local tree = trees[i]
-    rows[#rows + 1] = { id = tree.path, title = tree.branch or "Detached HEAD", subtitle = tree.path }
+    rows[#rows + 1] = { id = tree.path, title = tree.branch or "Detached HEAD", subtitle = display_path(project, tree.path) }
   end
   local path = pick{ title = "Remove worktree", placeholder = "Choose a worktree", items = rows }
   if path then return project, path end
@@ -94,7 +100,7 @@ local function merged_pr(project, tree)
     local slug = github_repo(git(project, "remote", "get-url", remote))
     if slug then repos[slug] = true end
   end
-  if not next(repos) then return nil, "No GitHub origin or upstream to check for a merged PR" end
+  if not next(repos) then return nil, "Merge not confirmed", "No GitHub origin or upstream" end
 
   local failed
   for repo in pairs(repos) do
@@ -118,7 +124,8 @@ local function merged_pr(project, tree)
       end
     end
   end
-  return nil, failed and "Cannot check merged PRs with GitHub CLI" or "No matching merged PR for this commit"
+  if failed then return nil, "Cannot check merged PRs", "Check GitHub CLI access" end
+  return nil, "Merge not confirmed", "No matching merged PR for this commit"
 end
 
 -- Read the current list again: the checkout may have changed while the picker was open.
@@ -146,23 +153,23 @@ local function assess(project, path)
 
   local proof = merged_into(project, tree.head)
   if proof then return tree, proof end
-  local pr, reason = merged_pr(project, tree)
+  local pr, reason, hint = merged_pr(project, tree)
   if pr then return tree, pr end
-  return nil, reason
+  return nil, reason, hint
 end
 
 local function confirm(tree, proof)
   local choice = pick{
     title = "Remove " .. tree.branch .. "?",
-    placeholder = tree.path,
+    placeholder = proof,
     items = {
       {
-        id = "keep", title = "Keep worktree", detail = proof,
-        subtitle = "Usage isn't checked. Save work and stop sessions and processes first.",
+        id = "keep", title = "Keep worktree", detail = "Usage not checked",
+        subtitle = "Save work and stop processes first.",
       },
       {
         id = "remove", title = "Remove worktree and keep branch",
-        subtitle = "Back up ignored files such as .env first. They may be deleted.",
+        subtitle = "Ignored files like .env may be lost.",
       },
     },
   }
@@ -170,16 +177,16 @@ local function confirm(tree, proof)
 end
 
 local function remove_worktree(project, tree)
-  local current, reason = assess(project, tree.path)
-  if not current then return message("Cannot remove worktree", reason) end
+  local current, reason, hint = assess(project, tree.path)
+  if not current then return message("Cannot remove worktree", reason, hint) end
   if current.branch ~= tree.branch or current.head ~= tree.head then
-    return message("Cannot remove worktree", "The checkout changed. Choose the worktree again.")
+    return message("Cannot remove worktree", "The checkout changed", "Choose the worktree again")
   end
 
   local r, err = exec({ "git", "-C", project, "worktree", "remove", tree.path })
   if not r or not r.ok then
     local detail = r and r.stderr:match("[^\r\n]+") or err
-    return message("Cannot remove worktree", detail or "Git could not remove the worktree")
+    return message("Cannot remove worktree", "Git refused removal", detail)
   end
 
   local state = load_state()
@@ -195,8 +202,8 @@ local function run(ctx)
   end
   local project, path = choose_worktree()
   if not project then return end
-  local tree, reason = assess(project, path)
-  if not tree then return message("Cannot remove worktree", reason) end
+  local tree, reason, hint = assess(project, path)
+  if not tree then return message("Cannot remove worktree", reason, hint) end
   if confirm(tree, reason) then remove_worktree(project, tree) end
 end
 

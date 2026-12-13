@@ -18,6 +18,25 @@ require("projects")
 
 Servers older than control API revision 17 have no `rex.ui`; the script then does nothing.
 
+## Remove a merged worktree (optional)
+
+This fork adds **Remove Worktree…** to the command palette. To enable it, save `remove_worktree.lua` next to `projects.lua` and add this line **after** your existing `projects` setup in `init.lua`:
+
+```lua
+require("remove_worktree")
+```
+
+Choose a project and a linked worktree. The main worktree is never offered. The command refuses locked, missing or detached worktrees, as well as those with uncommitted changes or untracked files.
+
+Removal requires one of the following:
+
+- The worktree's HEAD is in the history of the default branch of `origin` or `upstream`. The check uses local remote-tracking refs without fetching. If neither remote HEAD is set, it checks local `main` and `master`.
+- A merged GitHub PR matches the branch name and exact HEAD commit. Only this fallback requires the GitHub CLI (`gh`) with access to the repositories. Both the PR's source and target must be GitHub repositories configured as `origin` or `upstream`.
+
+**Before confirming**, save your work, stop processes and close sessions using the folder. The command does not check whether it is in use. Back up any ignored files you need, such as `.env`, because Git may delete them too.
+
+After confirmation, the command rechecks the worktree and runs `git worktree remove` without `--force`. It keeps both local and remote branches and leaves the project registered.
+
 ## Configure
 
 All settings are optional.

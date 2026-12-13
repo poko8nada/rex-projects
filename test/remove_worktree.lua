@@ -20,7 +20,7 @@ local function suite(root, exec, json)
   local function test()
     run("git", "init", "-qb", "main", repo)
     commit(repo)
-    git(repo, "worktree", "add", "-qb", "feat/x", dir .. "/work tree")
+    git(repo, "worktree", "add", "-qb", "feat/x", repo .. "/work tree")
     local wt, action, choice, change, notice, proof
     local select_main, lock_before_removal
     local prs, fail, queries, removals, saves = {}, false, 0, 0, 0
@@ -32,16 +32,18 @@ local function suite(root, exec, json)
         return repo
       elseif spec.placeholder == "Choose a worktree" then
         assert(#spec.items == 1 and spec.items[1].id == wt)
+        assert(spec.items[1].subtitle == "./work tree")
         return select_main and repo or wt
-      elseif spec.placeholder == wt then
+      elseif spec.items[1].id == "keep" then
         assert(spec.title:find("feat/x", 1, true))
         assert(spec.items[1].id == "keep" and spec.items[2].id == "remove")
         assert(spec.items[2].subtitle:find(".env", 1, true))
-        proof = spec.items[1].detail
+        assert(spec.items[1].detail == "Usage not checked")
+        proof = spec.placeholder
         if change then change() end
         return choice
       end
-      notice = spec.items[1].title
+      notice = spec.items[1].title .. " " .. (spec.items[1].subtitle or "")
     end
 
     local function command(argv, opts)
@@ -127,7 +129,7 @@ local function suite(root, exec, json)
     git(wt, "add", "file")
     blocked("Uncommitted")
     commit(wt)
-    blocked("No GitHub")
+    blocked("Merge not confirmed No GitHub")
     git(repo, "remote", "add", "origin", "git@github.com:example/app.git")
     fail = true
     blocked("Cannot check merged PRs")
