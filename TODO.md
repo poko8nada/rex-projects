@@ -28,7 +28,7 @@ require("remove_worktree")
 ## 1. 既存コードとの接続
 
 - [x] `projects.lua` の `worktrees()` に `head` と `locked` を追加し、既存の戻り値は維持する。
-- [ ] `remove_worktree.lua` を作り、`projects._internal` から使う関数を冒頭にまとめる。
+- [x] `remove_worktree.lua` を作り、`projects._internal` から使う関数を冒頭にまとめる。
 - [ ] 必要な関数や Rex の UI が利用できない場合も、既存機能の読み込みを妨げないようにする。
 
 ## 2. 選択と削除判定
