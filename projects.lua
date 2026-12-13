@@ -227,9 +227,9 @@ local function current_branch(dir)
   return out ~= "" and out or nil
 end
 
--- worktrees lists a project's checkouts, main one first, as
--- { path = ..., branch = ... or nil }. It returns nil for a folder that is
--- not a repository.
+-- worktrees lists a project's checkouts, main one first, with each path,
+-- HEAD, branch (nil when detached), and locked and prunable flags.
+-- It returns nil for a folder that is not a repository.
 local function worktrees(project)
   local out = git(project, "worktree", "list", "--porcelain")
   if out == nil then return nil end
@@ -246,7 +246,9 @@ local function worktrees(project)
     if path then
       list[#list + 1] = {
         path = slashes(path),
+        head = entry:match("\nHEAD (%x+)"),
         branch = entry:match("\nbranch refs/heads/([^\n]+)"),
+        locked = entry:find("\nlocked", 1, true) ~= nil,
         prunable = entry:find("\nprunable", 1, true) ~= nil,
       }
     end
