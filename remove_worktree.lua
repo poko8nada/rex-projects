@@ -16,4 +16,159 @@ if not has_picker or type(pick) ~= "function"
   return M
 end
 
+local function message(title, reason)
+  pick{ title = title, items = { { id = "ok", title = reason } } }
+end
+
+local function choose_worktree()
+  local projects = project_rows()
+  -- project_rows appends the "Add project…" action after the folders.
+  if #projects > 0 and projects[#projects].id == "\0add" then table.remove(projects) end
+  if #projects == 0 then
+    message("Remove worktree", "No projects available")
+    return
+  end
+  local project = pick{ title = "Remove worktree", placeholder = "Choose a project", items = projects }
+  if not project then return end
+
+  local trees = worktrees(project)
+  if not trees or #trees < 2 then
+    message("Remove worktree", trees and "No linked worktrees" or "Cannot list worktrees")
+    return
+  end
+  local rows = {}
+  for i = 2, #trees do
+    local tree = trees[i]
+    rows[#rows + 1] = { id = tree.path, title = tree.branch or "Detached HEAD", subtitle = tree.path }
+  end
+  local path = pick{ title = "Remove worktree", placeholder = "Choose a worktree", items = rows }
+  if path then return project, path end
+end
+
+---@alias ExecOptions { cwd?: string, timeout?: number }
+---@alias ExecResult { ok: boolean, code: integer, stdout: string, stderr: string }
+---@type fun(argv: string[], opts?: ExecOptions): ExecResult?, string?
+local exec = rex.exec
+
+local function git(dir, ...)
+  local r = exec({ "git", "-C", dir, ... })
+  if r and r.ok then return (r.stdout:gsub("[\r\n]+$", "")) end
+  return nil, r and r.code
+end
+
+local remotes = { "origin", "upstream" }
+
+local function merged_into(project, head)
+  local refs = {}
+  for _, remote in ipairs(remotes) do
+    local ref, code = git(project, "symbolic-ref", "-q", "refs/remotes/" .. remote .. "/HEAD")
+    if ref then
+      refs[#refs + 1] = ref
+    elseif code ~= 1 then
+      return nil -- Only fall back to local branches when both symbolic refs are absent.
+    end
+  end
+  if #refs == 0 then refs = { "refs/heads/main", "refs/heads/master" } end
+  for _, ref in ipairs(refs) do
+    if git(project, "merge-base", "--is-ancestor", head, ref) then
+      return "Merged into " .. ref:gsub("^refs/remotes/", ""):gsub("^refs/heads/", "")
+    end
+  end
+end
+
+local function github_repo(url)
+  if not url then return end
+  url = url:lower()
+  local slug = url:match("^https://github%.com/(.+)$")
+    or url:match("^git@github%.com:(.+)$")
+    or url:match("^ssh://git@github%.com/(.+)$")
+  if slug then
+    slug = slug:gsub("/$", ""):gsub("%.git$", "")
+    return slug:match("^[%w%-]+/[%w%._%-]+$")
+  end
+end
+
+local function merged_pr(project, tree)
+  local repos = {}
+  for _, remote in ipairs(remotes) do
+    local slug = github_repo(git(project, "remote", "get-url", remote))
+    if slug then repos[slug] = true end
+  end
+  if not next(repos) then return nil, "No GitHub origin or upstream to check for a merged PR" end
+
+  local failed
+  for repo in pairs(repos) do
+    local r = exec({
+      "gh", "pr", "list", "--repo", "github.com/" .. repo, "--state", "merged",
+      "--head", tree.branch, "--json", "number,state,headRefName,headRefOid,headRepository",
+    }, { cwd = project, timeout = 30 })
+    local ok, prs = pcall(rex.json.decode, r and r.ok and r.stdout or "")
+    if not ok or type(prs) ~= "table" then
+      failed = true
+    else
+      for _, pr in ipairs(prs) do
+        local head = type(pr) == "table" and pr.headRepository
+        local source = type(head) == "table" and head.nameWithOwner
+        if type(source) ~= "string" or type(pr.number) ~= "number" then
+          failed = true
+        elseif repos[source:lower()] and pr.state == "MERGED"
+            and pr.headRefName == tree.branch and pr.headRefOid == tree.head then
+          return "Merged in " .. repo .. "#" .. pr.number
+        end
+      end
+    end
+  end
+  return nil, failed and "Cannot check merged PRs with GitHub CLI" or "No matching merged PR for this commit"
+end
+
+-- Read the current list again: the checkout may have changed while the picker was open.
+local function assess(project, path)
+  local trees = worktrees(project)
+  if not trees then return nil, "Cannot list worktrees" end
+  local tree
+  for i, candidate in ipairs(trees) do
+    if candidate.path == path then
+      if i == 1 then return nil, "Main worktree" end
+      tree = candidate
+      break
+    end
+  end
+  if not tree or tree.prunable then return nil, "Worktree is missing" end
+  if tree.locked then return nil, "Worktree is locked" end
+  if not tree.branch then return nil, "Detached HEAD" end
+  if not tree.head then return nil, "Cannot determine HEAD" end
+
+  local status = git(path, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+  if not status then return nil, "Cannot check worktree status" end
+  if status ~= "" then
+    return nil, status:sub(1, 2) == "??" and "Untracked files" or "Uncommitted changes"
+  end
+
+  local proof = merged_into(project, tree.head)
+  if proof then return tree, proof end
+  local pr, reason = merged_pr(project, tree)
+  if pr then return tree, pr end
+  return nil, reason
+end
+
+local function run(ctx)
+  if ctx ~= nil and ctx.server ~= nil then
+    error("remove_worktree: the session is on " .. ctx.server .. ", and the projects are here", 0)
+  end
+  local project, path = choose_worktree()
+  if not project then return end
+  local tree, reason = assess(project, path)
+  if not tree then return message("Cannot remove worktree", reason) end
+  message(tree.branch, reason)
+end
+
+rex.action{
+  name = "remove_worktree",
+  title = "Remove Worktree…",
+  description = "Remove a merged worktree and keep its branch",
+  category = "Projects",
+  keywords = "delete worktree cleanup",
+  run = run,
+}
+
 return M
