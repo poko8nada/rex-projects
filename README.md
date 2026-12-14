@@ -26,7 +26,7 @@ This fork adds **Remove Worktree…** to the command palette. To enable it, save
 require("remove_worktree")
 ```
 
-Choose a project and a linked worktree. The main worktree is never offered. The command refuses locked, missing or detached worktrees, as well as those with uncommitted changes or untracked files.
+Choose a project and a linked worktree. **Removal deletes both the folder and its local branch**, not the remote branch or the project registration. The main worktree is never offered. The command protects `main`, `master`, and the default branches named by `origin/HEAD` and `upstream/HEAD`. The command refuses locked, missing or detached worktrees, as well as those with uncommitted changes or untracked files.
 
 Removal requires one of the following:
 
@@ -35,7 +35,7 @@ Removal requires one of the following:
 
 **Before confirming**, save your work, stop processes and close sessions using the folder. The command does not check whether it is in use. Back up any ignored files you need, such as `.env`, because Git may delete them too.
 
-After confirmation, the command rechecks the worktree and runs `git worktree remove` without `--force`. It keeps both local and remote branches and leaves the project registered.
+After confirmation, the command rechecks the worktree and runs `git worktree remove` without `--force`. It then checks for other worktrees using the branch and deletes the local ref with `git update-ref -d` only if it still points to the confirmed commit. This also works for a matching squash-merged PR. Branch-specific Git configuration may remain. If the second step fails, the folder is already gone and Rex reports why the branch was not deleted.
 
 ## Configure
 

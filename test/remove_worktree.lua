@@ -22,7 +22,7 @@ local function suite(root, exec, json)
     commit(repo)
     git(repo, "worktree", "add", "-qb", "feat/x", repo .. "/work tree")
     local wt, action, choice, change, notice, proof
-    local select_main, lock_before_removal
+    local select_main, lock_before_removal, after_removal
     local prs, fail, queries, removals, saves = {}, false, 0, 0, 0
     local state = { projects = { repo }, last = { other = "untouched" } }
 
@@ -38,8 +38,9 @@ local function suite(root, exec, json)
         assert(spec.title:find("feat/x", 1, true))
         assert(spec.items[1].id == "keep" and spec.items[2].id == "remove")
         assert(spec.items[2].subtitle:find(".env", 1, true))
-        assert(spec.items[1].detail == "Usage not checked")
-        proof = spec.placeholder
+        assert(spec.items[2].title == "Delete folder and local branch")
+        assert(spec.placeholder == "./work tree")
+        proof = spec.items[1].detail
         if change then change() end
         return choice
       end
@@ -58,6 +59,9 @@ local function suite(root, exec, json)
         assert(argv[3] == repo and argv[6] == wt and #argv == 6)
         removals = removals + 1
         if lock_before_removal then git(repo, "worktree", "lock", wt) end
+        local result = exec(argv)
+        if result.ok and after_removal then after_removal() end
+        return result
       end
       return exec(argv)
     end
@@ -116,6 +120,13 @@ local function suite(root, exec, json)
     git(repo, "worktree", "lock", "--reason", "busy", wt)
     blocked("locked")
     git(repo, "worktree", "unlock", wt)
+    git(wt, "branch", "-m", "master")
+    blocked("Protected branch")
+    git(wt, "branch", "-m", "feat/x")
+    git(repo, "update-ref", "refs/remotes/origin/feat/x", git(wt, "rev-parse", "HEAD"))
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feat/x")
+    blocked("Protected branch")
+    git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
     git(wt, "checkout", "-q", "--detach")
     blocked("Detached")
     git(wt, "checkout", "-q", "feat/x")
@@ -148,19 +159,42 @@ local function suite(root, exec, json)
     commit(wt)
     blocked("No matching")
     pr.headRefOid = git(wt, "rev-parse", "HEAD")
+    local ref = "refs/heads/feat/x"
+    local remote = "refs/remotes/origin/feat/x"
+    git(repo, "update-ref", remote, pr.headRefOid)
+    local function deleted()
+      assert(not notice and #helpers.worktrees(repo) == 1)
+      assert(not exec({ "test", "-d", wt }).ok)
+      assert(exec({ "git", "-C", repo, "show-ref", "--verify", "--quiet", ref }).code == 1)
+      assert(git(repo, "rev-parse", remote) == pr.headRefOid)
+    end
     attempt("remove")
     assert(proof == "Merged in example/app#7" and queries == 2)
     assert(removals == 2 and saves == 1 and state.last[repo] == nil)
-    assert(#helpers.worktrees(repo) == 1 and not exec({ "test", "-d", wt }).ok)
-    assert(git(repo, "rev-parse", "refs/heads/feat/x") == pr.headRefOid)
+    deleted()
 
-    git(repo, "worktree", "add", "-q", wt, "feat/x")
     git(repo, "update-ref", "refs/remotes/origin/trunk", pr.headRefOid)
     git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    git(repo, "worktree", "add", "-qb", "feat/x", wt, pr.headRefOid)
     state.last[repo] = "current"
     attempt("remove")
     assert(proof == "Merged into origin/trunk" and queries == 0)
-    assert(#helpers.worktrees(repo) == 1 and saves == 1 and state.last[repo] == "current")
+    assert(saves == 1 and state.last[repo] == "current")
+    deleted()
+
+    -- A different commit or checkout must survive the gap between deletions.
+    git(repo, "worktree", "add", "-qb", "feat/x", wt, pr.headRefOid)
+    state.last[repo] = wt
+    after_removal = function() git(repo, "update-ref", ref, "main") end
+    attempt("remove")
+    assert(notice:find("Branch not deleted") and state.last[repo] == nil and saves == 2)
+    assert(git(repo, "rev-parse", ref) == git(repo, "rev-parse", "main"))
+    git(repo, "update-ref", ref, pr.headRefOid)
+    git(repo, "worktree", "add", "-q", wt, "feat/x")
+    after_removal = function() git(repo, "worktree", "add", "-q", dir .. "/other", "feat/x") end
+    attempt("remove")
+    assert(notice:find("Branch in use elsewhere"))
+    assert(git(repo, "rev-parse", ref) == pr.headRefOid)
   end
 
   local ok, err = pcall(test)

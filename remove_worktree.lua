@@ -64,17 +64,25 @@ end
 
 local remotes = { "origin", "upstream" }
 
-local function merged_into(project, head)
+local function default_refs(project, branch)
+  if branch == "main" or branch == "master" then return nil, "Protected branch" end
   local refs = {}
   for _, remote in ipairs(remotes) do
     local ref, code = git(project, "symbolic-ref", "-q", "refs/remotes/" .. remote .. "/HEAD")
     if ref then
+      local prefix = "refs/remotes/" .. remote .. "/"
+      if ref:sub(1, #prefix) ~= prefix then return nil, "Cannot verify default branch" end
+      if ref == prefix .. branch then return nil, "Protected branch" end
       refs[#refs + 1] = ref
     elseif code ~= 1 then
-      return nil -- Only fall back to local branches when both symbolic refs are absent.
+      return nil, "Cannot verify default branch"
     end
   end
   if #refs == 0 then refs = { "refs/heads/main", "refs/heads/master" } end
+  return refs
+end
+
+local function merged_into(project, head, refs)
   for _, ref in ipairs(refs) do
     if git(project, "merge-base", "--is-ancestor", head, ref) then
       return "Merged into " .. ref:gsub("^refs/remotes/", ""):gsub("^refs/heads/", "")
@@ -151,29 +159,50 @@ local function assess(project, path)
     return nil, status:sub(1, 2) == "??" and "Untracked files" or "Uncommitted changes"
   end
 
-  local proof = merged_into(project, tree.head)
+  local refs, err = default_refs(project, tree.branch)
+  if not refs then return nil, err end
+  for _, other in ipairs(trees) do
+    if other ~= tree and other.branch == tree.branch then return nil, "Branch in use elsewhere" end
+  end
+  local proof = merged_into(project, tree.head, refs)
   if proof then return tree, proof end
   local pr, reason, hint = merged_pr(project, tree)
   if pr then return tree, pr end
   return nil, reason, hint
 end
 
-local function confirm(tree, proof)
+local function confirm(project, tree, proof)
   local choice = pick{
     title = "Remove " .. tree.branch .. "?",
-    placeholder = proof,
+    placeholder = display_path(project, tree.path),
     items = {
       {
-        id = "keep", title = "Keep worktree", detail = "Usage not checked",
-        subtitle = "Save work and stop processes first.",
+        id = "keep", title = "Keep worktree", detail = proof,
+        subtitle = "Usage not checked. Save and stop jobs.",
       },
       {
-        id = "remove", title = "Remove worktree and keep branch",
+        id = "remove", title = "Delete folder and local branch",
         subtitle = "Ignored files like .env may be lost.",
       },
     },
   }
   return choice == "remove"
+end
+
+-- update-ref checks the expected commit under the ref lock, but unlike
+-- branch -d it does not check other worktrees or perform a merge test.
+local function delete_branch(project, tree)
+  local trees = worktrees(project)
+  if not trees or not trees[1] then return "Cannot check other worktrees" end
+  for _, other in ipairs(trees) do
+    if other.branch == tree.branch then return "Branch in use elsewhere" end
+  end
+  local refs, err = default_refs(project, tree.branch)
+  if not refs then return err end
+  local ref = "refs/heads/" .. tree.branch
+  if not git(project, "update-ref", "--no-deref", "-d", ref, tree.head) then
+    return "Branch changed or Git refused deletion"
+  end
 end
 
 local function remove_worktree(project, tree)
@@ -194,6 +223,8 @@ local function remove_worktree(project, tree)
     state.last[project] = nil
     save_state()
   end
+  local failure = delete_branch(project, tree)
+  if failure then message("Worktree removed", "Branch not deleted: " .. tree.branch, failure) end
 end
 
 local function run(ctx)
@@ -204,13 +235,13 @@ local function run(ctx)
   if not project then return end
   local tree, reason, hint = assess(project, path)
   if not tree then return message("Cannot remove worktree", reason, hint) end
-  if confirm(tree, reason) then remove_worktree(project, tree) end
+  if confirm(project, tree, reason) then remove_worktree(project, tree) end
 end
 
 rex.action{
   name = "remove_worktree",
   title = "Remove Worktree…",
-  description = "Remove a merged worktree and keep its branch",
+  description = "Delete a merged worktree and its local branch",
   category = "Projects",
   keywords = "delete worktree cleanup",
   run = run,
