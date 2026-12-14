@@ -168,7 +168,7 @@ local function confirm(project, tree, proof)
     items = {
       {
         id = "keep", title = "Keep worktree", detail = proof,
-        subtitle = "Usage not checked. Save and stop jobs.",
+        subtitle = "Stop active processes first.",
       },
       {
         id = "remove", title = "Delete folder and local branch",
