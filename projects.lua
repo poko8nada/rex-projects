@@ -485,9 +485,10 @@ end
 -- Checkouts
 ---------------------------------------------------------------------------
 
--- NEW_WORKTREE and CURRENT are the ids of the rows that are not a folder.
+-- These special rows do not represent folder paths.
 -- The NUL byte keeps them apart from any real path.
 local NEW_WORKTREE = "\0new"
+local REMOVE_WORKTREE = "\0remove"
 local CURRENT = "\0current"
 
 -- checkout_rows returns the rows of the checkout picker, with the one that
@@ -528,6 +529,11 @@ local function checkout_rows(project)
         break
       end
     end
+  end
+  if #trees > 1 and M._internal.remove_for_project then
+    rows[#rows + 1] = {
+      id = REMOVE_WORKTREE, title = "Remove worktree…", subtitle = "Delete folder and local branch",
+    }
   end
   return rows, trees
 end
@@ -610,6 +616,7 @@ local function run(ctx)
     items = rows,
   }
   if choice == nil then return stop(why) end
+  if choice == REMOVE_WORKTREE then return M._internal.remove_for_project(project) end
 
   local dir, label = project, name
   if choice == NEW_WORKTREE then
@@ -750,7 +757,7 @@ end
 
 bind_key(config.key)
 
--- Pure helpers, for the tests in test/.
+-- Shared with the tests and the optional worktree removal module.
 M._internal = {
   expand = expand, short = short, basename = basename, slashes = slashes,
   load_state = load_state, save_state = save_state, worktrees = worktrees,

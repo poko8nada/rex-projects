@@ -3,7 +3,6 @@ local M = {}
 
 -- Keep dependencies on the project's internal helpers together.
 local internal = require("projects")._internal or {}
-local project_rows = internal.project_rows
 local worktrees = internal.worktrees
 local load_state = internal.load_state
 local save_state = internal.save_state
@@ -11,7 +10,7 @@ local save_state = internal.save_state
 -- Older Rex servers and other versions of projects may lack these helpers.
 local has_picker, pick = pcall(function() return rex.ui.pick end)
 if not has_picker or type(pick) ~= "function"
-    or type(project_rows) ~= "function" or type(worktrees) ~= "function"
+    or type(worktrees) ~= "function"
     or type(load_state) ~= "function" or type(save_state) ~= "function" then
   return M
 end
@@ -26,17 +25,7 @@ local function display_path(project, path)
   return internal.short and internal.short(path) or path
 end
 
-local function choose_worktree()
-  local projects = project_rows()
-  -- project_rows appends the "Add project…" action after the folders.
-  if #projects > 0 and projects[#projects].id == "\0add" then table.remove(projects) end
-  if #projects == 0 then
-    message("Remove worktree", "No projects available")
-    return
-  end
-  local project = pick{ title = "Remove worktree", placeholder = "Choose a project", items = projects }
-  if not project then return end
-
+local function choose_worktree(project)
   local trees = worktrees(project)
   if not trees or #trees < 2 then
     message("Remove worktree", trees and "No linked worktrees" or "Cannot list worktrees")
@@ -47,8 +36,7 @@ local function choose_worktree()
     local tree = trees[i]
     rows[#rows + 1] = { id = tree.path, title = tree.branch or "Detached HEAD", subtitle = display_path(project, tree.path) }
   end
-  local path = pick{ title = "Remove worktree", placeholder = "Choose a worktree", items = rows }
-  if path then return project, path end
+  return pick{ title = "Remove worktree", placeholder = "Choose a worktree", items = rows }
 end
 
 ---@alias ExecOptions { cwd?: string, timeout?: number }
@@ -227,24 +215,14 @@ local function remove_worktree(project, tree)
   if failure then message("Worktree removed", "Branch not deleted: " .. tree.branch, failure) end
 end
 
-local function run(ctx)
-  if ctx ~= nil and ctx.server ~= nil then
-    error("remove_worktree: the session is on " .. ctx.server .. ", and the projects are here", 0)
-  end
-  local project, path = choose_worktree()
-  if not project then return end
+local function remove_for_project(project)
+  local path = choose_worktree(project)
+  if not path then return end
   local tree, reason, hint = assess(project, path)
   if not tree then return message("Cannot remove worktree", reason, hint) end
   if confirm(project, tree, reason) then remove_worktree(project, tree) end
 end
 
-rex.action{
-  name = "remove_worktree",
-  title = "Remove Worktree…",
-  description = "Delete a merged worktree and its local branch",
-  category = "Projects",
-  keywords = "delete worktree cleanup",
-  run = run,
-}
+internal.remove_for_project = remove_for_project
 
 return M

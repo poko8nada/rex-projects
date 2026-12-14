@@ -20,13 +20,13 @@ Servers older than control API revision 17 have no `rex.ui`; the script then doe
 
 ## Remove a merged worktree (optional)
 
-This fork adds **Remove Worktree…** to the command palette. To enable it, save `remove_worktree.lua` next to `projects.lua` and add this line **after** your existing `projects` setup in `init.lua`:
+This fork adds **Remove worktree…** to the checkout picker in **New Session in Project…**. To enable it, save `remove_worktree.lua` next to `projects.lua` and add this line **after** your existing `projects` setup in `init.lua`:
 
 ```lua
 require("remove_worktree")
 ```
 
-Choose a project and a linked worktree. **Removal deletes both the folder and its local branch**, not the remote branch or the project registration. The main worktree is never offered. The command protects `main`, `master`, and the default branches named by `origin/HEAD` and `upstream/HEAD`. The command refuses locked, missing or detached worktrees, as well as those with uncommitted changes or untracked files.
+Press `⌥⌘N`, choose a project, then select **Remove worktree…** at the bottom of the list and choose a linked worktree. The removal option only appears for projects with linked worktrees. **Removal deletes both the folder and its local branch**, not the remote branch or the project registration. The main worktree is never offered. The command protects `main`, `master`, and the default branches named by `origin/HEAD` and `upstream/HEAD`. The command refuses locked, missing or detached worktrees, as well as those with uncommitted changes or untracked files.
 
 Removal requires one of the following:
 

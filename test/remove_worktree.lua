@@ -24,12 +24,17 @@ local function suite(root, exec, json)
     local wt, action, choice, change, notice, proof
     local select_main, lock_before_removal, after_removal
     local prs, fail, queries, removals, saves = {}, false, 0, 0, 0
-    local state = { projects = { repo }, last = { other = "untouched" } }
+    local state, project_picks
 
     local function pick(spec)
       if spec.placeholder == "Choose a project" then
-        assert(#spec.items == 1 and spec.items[1].id == repo)
+        project_picks = project_picks + 1
+        assert(project_picks == 1 and spec.title == "New session")
         return repo
+      elseif spec.placeholder == "Choose where to work" then
+        local last = spec.items[#spec.items]
+        assert(last.title == "Remove worktree…" and last.subtitle == "Delete folder and local branch")
+        return last.id
       elseif spec.placeholder == "Choose a worktree" then
         assert(#spec.items == 1 and spec.items[1].id == wt)
         assert(spec.items[1].subtitle == "./work tree")
@@ -68,7 +73,11 @@ local function suite(root, exec, json)
 
     rex = {
       exec = command, json = json, ui = { pick = pick }, bind = function() end,
-      action = function(spec) if spec.name == "remove_worktree" then action = spec end end,
+      call = function() error("Removal must not start a session") end,
+      action = function(spec)
+        assert(spec.name ~= "remove_worktree", "Unexpected standalone action")
+        if spec.name == "new_project_session" then action = spec end
+      end,
     }
     local projects = dofile(root .. "/projects.lua")
     package.loaded.projects = projects
@@ -76,17 +85,26 @@ local function suite(root, exec, json)
     -- Git resolves symlinks in the temporary path for both checkouts.
     local trees = helpers.worktrees(repo)
     repo, wt = trees[1].path, trees[2].path
+    projects.setup{ state_file = dir .. "/state.json" }
+    state = helpers.load_state()
     state.projects[1] = repo
-    state.last[repo] = wt
-    helpers.project_rows = function() return { { id = repo }, { id = "\0add" } } end
-    helpers.load_state = function() return state end
+    state.last[repo], state.last.other = wt, "untouched"
+    local rows = helpers.checkout_rows(repo)
+    assert(#rows == 3 and rows[1].id == wt, "No removal without the module")
     helpers.save_state = function() saves = saves + 1 end
     dofile(root .. "/remove_worktree.lua")
-    assert(action and not pcall(action.run, { server = "remote" }))
+    rows = helpers.checkout_rows(repo)
+    assert(#rows == 4 and rows[1].id == wt and rows[4].title == "Remove worktree…")
+    assert(#helpers.checkout_rows(dir) == 1, "Plain folders have no removal option")
+    project_picks = 0
+    local ok, err = pcall(action.run, { server = "remote" })
+    assert(not ok and tostring(err):find("remote") and project_picks == 0)
 
     local function attempt(answer, during)
       choice, change, notice, proof, queries = answer, during, nil, nil, 0
+      project_picks = 0
       action.run({})
+      assert(project_picks == 1)
       assert(state.projects[1] == repo and state.last.other == "untouched")
     end
 
@@ -164,6 +182,7 @@ local function suite(root, exec, json)
     git(repo, "update-ref", remote, pr.headRefOid)
     local function deleted()
       assert(not notice and #helpers.worktrees(repo) == 1)
+      assert(#helpers.checkout_rows(repo) == 2, "Main alone has no removal option")
       assert(not exec({ "test", "-d", wt }).ok)
       assert(exec({ "git", "-C", repo, "show-ref", "--verify", "--quiet", ref }).code == 1)
       assert(git(repo, "rev-parse", remote) == pr.headRefOid)
