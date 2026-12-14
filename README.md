@@ -8,6 +8,8 @@ A [Rex](https://www.superlogical.com/rex) Lua script that adds **New Session in 
 
 Rex then opens a session in that folder. **Remove Project from List…** forgets a project without touching its folder.
 
+Press **Esc** to go back one step, or to exit from the project picker. Going back from the base picker restores the branch name you entered.
+
 ## Install
 
 Save `projects.lua` next to your `init.lua` (`~/.config/rex/` on macOS and Linux) and add this line to `init.lua`:
@@ -32,6 +34,8 @@ Removal requires one of the following:
 
 - The worktree's HEAD is in the history of the default branch of `origin` or `upstream`. The check uses local remote-tracking refs without fetching. If neither remote HEAD is set, it checks local `main` and `master`.
 - A merged GitHub PR matches the branch name and exact HEAD commit. Only this fallback requires the GitHub CLI (`gh`) with access to the repositories. Both the PR's source and target must be GitHub repositories configured as `origin` or `upstream`.
+
+**Keep worktree** or Esc returns to the list of linked worktrees. Closing a refusal message also lets you choose another worktree.
 
 **Before confirming**, save your work, stop processes and close sessions using the folder. The command does not check whether it is in use. Back up any ignored files you need, such as `.env`, because Git may delete them too.
 

@@ -3,10 +3,13 @@
 
 local function sh(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
 local function capture(cmd)
-  local p = io.popen(cmd .. " 2>/tmp/rex-projects-stderr; echo \"::$?\"")
-  local out = p:read("*a"); p:close()
+  local p = assert(io.popen(cmd .. " 2>/tmp/rex-projects-stderr; echo \"::$?\""))
+  local out = assert(p:read("*a"))
+  p:close()
   local body, code = out:match("^(.*)::(%d+)\n$")
-  local ef = io.open("/tmp/rex-projects-stderr"); local err = ef:read("*a"); ef:close()
+  local ef = assert(io.open("/tmp/rex-projects-stderr"))
+  local err = assert(ef:read("*a"))
+  ef:close()
   return body, tonumber(code), err
 end
 
@@ -66,7 +69,14 @@ end
 
 -- The scripted answers rex.ui gives, in order, and what it was asked.
 local answers, asked, actions, binds, calls, queued = {}, {}, {}, {}, {}, {}
-local function answer(x) answers[#answers + 1] = x end
+local cancel, timeout = {}, {}
+local function answer(spec)
+  local a = table.remove(answers, 1)
+  assert(a ~= nil, "unexpected prompt: " .. spec.title)
+  if a == cancel then return nil, "cancelled" end
+  if a == timeout then return nil, "timeout" end
+  return a
+end
 
 rex = {
   json = json,
@@ -83,8 +93,8 @@ rex = {
   ui = {
     pick = function(spec)
       asked[#asked + 1] = spec
-      local a = table.remove(answers, 1)
-      if a == nil then return nil, "cancelled" end
+      local a, why = answer(spec)
+      if not a then return nil, why end
       if type(a) == "table" then return a end -- typed text, as allow_other gives
       -- A string answer is matched against a row's title, "#n" by index.
       for _, row in ipairs(spec.items) do
@@ -94,9 +104,7 @@ rex = {
     end,
     input = function(spec)
       asked[#asked + 1] = spec
-      local a = table.remove(answers, 1)
-      if a == nil then return nil, "cancelled" end
-      return a
+      return answer(spec)
     end,
   },
   layout = { block = function(t) return t end },
@@ -151,7 +159,9 @@ test("add a project, then it is listed and persisted", function()
   assert(#calls == 1, "session created")
   assert(calls[1][2].initial_windows[1].layout.options.cwd == repo, "cwd is the repo")
   assert(calls[1][2].label == "my-app")
-  local f = io.open(tmp .. "/state/projects.json"); local text = f:read("*a"); f:close()
+  local f = assert(io.open(tmp .. "/state/projects.json"))
+  local text = assert(f:read("*a"))
+  f:close()
   assert(text:find("my-app", 1, true), "state file written: " .. text)
   I.reset()
   local rows = I.project_rows()
@@ -171,7 +181,7 @@ test("a path that is not a folder is refused without a session", function()
 end)
 
 test("the browser lists folders alike, and Return on one adds it", function()
-  answers = { "Add project…", { text = tmp .. "/code" } }
+  answers = { "Add project…", { text = tmp .. "/code" }, cancel, cancel }
   I.run({})
   local page = asked[3]
   assert(page.allow_other, "typing a path is allowed")
@@ -203,7 +213,7 @@ test("new worktree from a base creates branch, folder and session", function()
   assert(calls[1][2].initial_windows[1].layout.options.cwd == want, tostring(calls[1][2].initial_windows[1].layout.options.cwd))
   assert(calls[1][2].label == "my-app · feat/login")
   assert(queued[1][1] == "session.select")
-  local trees = I.worktrees(repo)
+  local trees = assert(I.worktrees(repo), "cannot list worktrees")
   assert(#trees == 2 and trees[2].branch == "feat/login")
 end)
 
@@ -235,10 +245,19 @@ test("an invalid branch name is refused before anything is made", function()
   assert(#calls == 0)
 end)
 
-test("cancelling at any step creates nothing", function()
-  answers = { "my-app" }
+test("cancel goes back one step and only restores the current branch draft", function()
+  answers = { "my-app", "New worktree…", "draft", cancel, cancel, "New worktree…", cancel, cancel, cancel }
   I.run({})
-  assert(#calls == 0)
+  assert(#asked == 9 and #calls == 0)
+  assert(asked[5].value == "draft" and asked[7].value == nil)
+  assert(asked[6].placeholder == "Choose where to work")
+  assert(asked[9].placeholder == "Choose a project")
+end)
+
+test("a picker timeout does not reopen the previous screen", function()
+  answers = { "my-app", "New worktree…", "draft", timeout }
+  I.run({})
+  assert(#asked == 4 and #calls == 0)
 end)
 
 test("a session on another host is refused", function()
@@ -247,7 +266,9 @@ test("a session on another host is refused", function()
 end)
 
 test("a corrupt state file is an empty list", function()
-  local f = io.open(tmp .. "/state/projects.json", "w"); f:write("{not json"); f:close()
+  local f = assert(io.open(tmp .. "/state/projects.json", "w"))
+  f:write("{not json")
+  f:close()
   I.reset()
   assert(#I.load_state().projects == 0)
 end)

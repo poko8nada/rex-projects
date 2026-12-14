@@ -24,7 +24,8 @@ local function suite(root, exec, json)
     local wt, action, choice, change, notice, proof
     local select_main, lock_before_removal, after_removal
     local prs, fail, queries, removals, saves = {}, false, 0, 0, 0
-    local state, project_picks
+    local state, project_picks, checkout_picks, target_picks
+    local vanish, dismiss
 
     local function pick(spec)
       if spec.placeholder == "Choose a project" then
@@ -32,10 +33,17 @@ local function suite(root, exec, json)
         assert(project_picks == 1 and spec.title == "New session")
         return repo
       elseif spec.placeholder == "Choose where to work" then
+        checkout_picks = checkout_picks + 1
+        assert(checkout_picks <= 2)
+        if checkout_picks == 2 then return nil, "timeout" end
+        if vanish then git(repo, "worktree", "remove", wt) end
         local last = spec.items[#spec.items]
         assert(last.title == "Remove worktree…" and last.subtitle == "Delete folder and local branch")
         return last.id
       elseif spec.placeholder == "Choose a worktree" then
+        target_picks = target_picks + 1
+        assert(target_picks <= 2)
+        if target_picks == 2 then return nil, "cancelled" end
         assert(#spec.items == 1 and spec.items[1].id == wt)
         assert(spec.items[1].subtitle == "./work tree")
         return select_main and repo or wt
@@ -47,9 +55,14 @@ local function suite(root, exec, json)
         assert(spec.placeholder == "./work tree")
         proof = spec.items[1].detail
         if change then change() end
+        if choice == "esc" then return nil, "cancelled" end
+        if choice == "timeout" then return nil, "timeout" end
         return choice
       end
+      assert(spec.items[1].id == "ok" and notice == nil)
       notice = spec.items[1].title .. " " .. (spec.items[1].subtitle or "")
+      if dismiss then return nil, "cancelled" end
+      return "ok"
     end
 
     local function command(argv, opts)
@@ -73,6 +86,7 @@ local function suite(root, exec, json)
 
     rex = {
       exec = command, json = json, ui = { pick = pick }, bind = function() end,
+      log = function() end,
       call = function() error("Removal must not start a session") end,
       action = function(spec)
         assert(spec.name ~= "remove_worktree", "Unexpected standalone action")
@@ -102,7 +116,7 @@ local function suite(root, exec, json)
 
     local function attempt(answer, during)
       choice, change, notice, proof, queries = answer, during, nil, nil, 0
-      project_picks = 0
+      project_picks, checkout_picks, target_picks = 0, 0, 0
       action.run({})
       assert(project_picks == 1)
       assert(state.projects[1] == repo and state.last.other == "untouched")
@@ -116,13 +130,25 @@ local function suite(root, exec, json)
       assert(#helpers.worktrees(repo) == 2)
     end
 
+    attempt("timeout")
+    assert(target_picks == 1 and checkout_picks == 1)
     attempt(nil)
+    assert(target_picks == 1 and checkout_picks == 1)
+    attempt("esc")
+    assert(target_picks == 2 and checkout_picks == 2)
     assert(proof == "Merged into main" and queries == 0)
     attempt("keep")
+    assert(target_picks == 2 and checkout_picks == 2)
+    vanish = true
+    attempt("remove")
+    assert(notice:find("No linked worktrees") and checkout_picks == 2 and target_picks == 0)
+    vanish = false
+    git(repo, "worktree", "add", "-q", wt, "feat/x")
     assert(removals == 0 and saves == 0 and state.last[repo] == wt)
 
     select_main = true
     blocked("Main worktree")
+    assert(target_picks == 2 and checkout_picks == 2)
     select_main = false
     run("mv", wt, wt .. "-moved")
     blocked("missing")
@@ -136,7 +162,10 @@ local function suite(root, exec, json)
     lock_before_removal = false
     git(repo, "worktree", "unlock", wt)
     git(repo, "worktree", "lock", "--reason", "busy", wt)
+    dismiss = true
     blocked("locked")
+    assert(target_picks == 2 and checkout_picks == 2)
+    dismiss = false
     git(repo, "worktree", "unlock", wt)
     git(wt, "branch", "-m", "master")
     blocked("Protected branch")

@@ -16,7 +16,8 @@ if not has_picker or type(pick) ~= "function"
 end
 
 local function message(title, reason, hint)
-  pick{ title = title, items = { { id = "ok", title = reason, subtitle = hint } } }
+  local answer, why = pick{ title = title, items = { { id = "ok", title = reason, subtitle = hint } } }
+  return answer == "ok" or (answer == nil and why == "cancelled")
 end
 
 local function display_path(project, path)
@@ -28,7 +29,8 @@ end
 local function choose_worktree(project)
   local trees = worktrees(project)
   if not trees or #trees < 2 then
-    message("Remove worktree", trees and "No linked worktrees" or "Cannot list worktrees")
+    local closed = message("Remove worktree", trees and "No linked worktrees" or "Cannot list worktrees")
+    if trees and closed then return nil, "cancelled" end
     return
   end
   local rows = {}
@@ -160,7 +162,7 @@ local function assess(project, path)
 end
 
 local function confirm(project, tree, proof)
-  local choice = pick{
+  return pick{
     title = "Remove " .. tree.branch .. "?",
     placeholder = display_path(project, tree.path),
     items = {
@@ -174,7 +176,6 @@ local function confirm(project, tree, proof)
       },
     },
   }
-  return choice == "remove"
 end
 
 -- update-ref checks the expected commit under the ref lock, but unlike
@@ -203,7 +204,8 @@ local function remove_worktree(project, tree)
   local r, err = exec({ "git", "-C", project, "worktree", "remove", tree.path })
   if not r or not r.ok then
     local detail = r and r.stderr:match("[^\r\n]+") or err
-    return message("Cannot remove worktree", "Git refused removal", detail)
+    message("Cannot remove worktree", "Git refused removal", detail)
+    return
   end
 
   local state = load_state()
@@ -216,11 +218,25 @@ local function remove_worktree(project, tree)
 end
 
 local function remove_for_project(project)
-  local path = choose_worktree(project)
-  if not path then return end
-  local tree, reason, hint = assess(project, path)
-  if not tree then return message("Cannot remove worktree", reason, hint) end
-  if confirm(project, tree, reason) then remove_worktree(project, tree) end
+  while true do
+    local path, why = choose_worktree(project)
+    if not path then
+      if why == "cancelled" then return "back" end
+      return
+    end
+    local tree, reason, hint = assess(project, path)
+    if not tree then
+      if not message("Cannot remove worktree", reason, hint) then return end
+    else
+      local choice, why = confirm(project, tree, reason)
+      if choice == "remove" then
+        -- Only a dismissed recheck warning returns to the list.
+        if not remove_worktree(project, tree) then return end
+      elseif choice ~= "keep" and not (choice == nil and why == "cancelled") then
+        return
+      end
+    end
+  end
 end
 
 internal.remove_for_project = remove_for_project

@@ -118,6 +118,8 @@ end
 
 -- state is { projects = { path, ... }, last = { [path] = choice } }, where a
 -- choice is "current", a worktree's folder, or "new".
+---@alias ProjectState { projects: string[], last: table<string, string> }
+---@type ProjectState?
 local state = nil
 
 -- state_path returns where the state is kept, or nil when there is nowhere.
@@ -138,6 +140,7 @@ local warned_memory_only = false
 
 -- load_state reads the state once and returns it. A missing or unreadable
 -- file is an empty state: a corrupt list must never stop a session starting.
+---@return ProjectState
 local function load_state()
   if state ~= nil then return state end
   state = { projects = {}, last = {} }
@@ -167,6 +170,8 @@ end
 -- save_state writes the state. It returns nothing and never raises: failing
 -- to remember is not worth stopping a session for.
 local function save_state()
+  local current = state
+  if current == nil then return end
   local path = state_path()
   if io == nil or io.open == nil or path == nil then
     if not warned_memory_only then
@@ -190,7 +195,7 @@ local function save_state()
     rex.log("warn", "projects: cannot save " .. path .. ": " .. tostring(err))
     return
   end
-  file:write(rex.json.encode({ projects = state.projects, last = state.last }))
+  file:write(rex.json.encode({ projects = current.projects, last = current.last }))
   file:close()
 end
 
@@ -582,6 +587,36 @@ local function fail(message)
   error("new_project_session: " .. tostring(message), 0)
 end
 
+-- Only cancelling the base picker keeps the branch name for another edit.
+local function choose_branch(project)
+  local value
+  while true do
+    local branch, why = rex.ui.input{
+      title = "New worktree in " .. basename(project),
+      placeholder = "Branch name",
+      confirm = "Create worktree",
+      value = value,
+    }
+    if not branch then return nil, why end
+    branch = trim(branch)
+    if branch == "" then return nil, "cancelled" end
+    if not valid_branch_name(project, branch) then
+      return nil, "not a valid branch name: " .. branch
+    end
+    if git(project, "rev-parse", "--verify", "--quiet", "refs/heads/" .. branch) ~= nil then
+      return branch
+    end
+    local base, reason = rex.ui.pick{
+      title = "Start " .. branch .. " from",
+      placeholder = "Choose a base",
+      items = base_rows(project),
+    }
+    if base then return branch, base end
+    if reason ~= "cancelled" then return nil, reason end
+    value = branch
+  end
+end
+
 -- run is the body of New Session in Project…
 local function run(ctx)
   -- The projects are on this server's machine. A session on another host
@@ -594,55 +629,49 @@ local function run(ctx)
     if why ~= "cancelled" then rex.log("warn", "new_project_session: " .. tostring(why)) end
   end
 
-  -- 1. The project.
-  local project, why = rex.ui.pick{
-    title = "New session",
-    placeholder = "Choose a project",
-    items = project_rows(),
-  }
-  if project == nil then return stop(why) end
-  if project == ADD_PROJECT then
-    project, why = add_project()
-    if project == nil then return stop(why) end
+  local project, choice, trees, branch, base
+  while not choice do
+    local why
+    if not project then
+      project, why = rex.ui.pick{
+        title = "New session",
+        placeholder = "Choose a project",
+        items = project_rows(),
+      }
+      if not project then return stop(why) end
+      if project == ADD_PROJECT then
+        project, why = add_project()
+        if not project and why ~= "cancelled" then return stop(why) end
+      end
+    end
+    if project then
+      local rows
+      rows, trees = checkout_rows(project)
+      choice, why = rex.ui.pick{
+        title = basename(project),
+        placeholder = "Choose where to work",
+        items = rows,
+      }
+      if not choice then
+        if why ~= "cancelled" then return stop(why) end
+        project = nil
+      elseif choice == REMOVE_WORKTREE then
+        if M._internal.remove_for_project(project) ~= "back" then return end
+        choice = nil
+      elseif choice == NEW_WORKTREE then
+        branch, base = choose_branch(project)
+        if not branch then
+          if base ~= "cancelled" then return stop(base) end
+          choice = nil
+        end
+      end
+    end
   end
+
+  if project == nil then return end
   local name = basename(project)
-
-  -- 2. The checkout.
-  local rows, trees = checkout_rows(project)
-  local choice
-  choice, why = rex.ui.pick{
-    title = name,
-    placeholder = "Choose where to work",
-    items = rows,
-  }
-  if choice == nil then return stop(why) end
-  if choice == REMOVE_WORKTREE then return M._internal.remove_for_project(project) end
-
   local dir, label = project, name
   if choice == NEW_WORKTREE then
-    -- 3. The branch, then what it starts from.
-    local branch
-    branch, why = rex.ui.input{
-      title = "New worktree in " .. name,
-      placeholder = "Branch name",
-      confirm = "Create worktree",
-    }
-    if branch == nil then return stop(why) end
-    branch = trim(branch)
-    if branch == "" then return end
-    if not valid_branch_name(project, branch) then
-      return stop("not a valid branch name: " .. branch)
-    end
-    -- An existing branch needs no base.
-    local base
-    if git(project, "rev-parse", "--verify", "--quiet", "refs/heads/" .. branch) == nil then
-      base, why = rex.ui.pick{
-        title = "Start " .. branch .. " from",
-        placeholder = "Choose a base",
-        items = base_rows(project),
-      }
-      if base == nil then return stop(why) end
-    end
     local err
     dir, err = add_worktree(project, branch, base)
     if dir == nil then fail(err) end
